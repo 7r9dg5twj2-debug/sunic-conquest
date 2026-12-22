@@ -96,23 +96,49 @@ body {
   display: block;
 }
 
-.zone-shape {
-  stroke: #ffffff;
+.continent-cluster {
+  fill-opacity: 0.1;
   stroke-width: 2;
+  stroke-dasharray: 8 6;
+  pointer-events: none;
+}
+
+.continent-title {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  pointer-events: none;
+  paint-order: stroke;
+  stroke: rgba(7, 27, 51, 0.9);
+  stroke-width: 4px;
+}
+
+.zone-shape {
+  stroke-width: 4.5;
   cursor: pointer;
-  transition: filter 0.15s ease, stroke-width 0.15s ease;
+  transition: fill 2s ease-in-out, filter 0.25s ease, stroke-width 0.15s ease;
+}
+
+.zone-shape.conquering {
+  animation: conquerPulse 2s ease-in-out;
+}
+
+@keyframes conquerPulse {
+  0% { filter: brightness(1.65); }
+  50% { filter: brightness(1.25); }
+  100% { filter: brightness(1); }
 }
 
 .zone-shape.selected {
-  stroke: var(--accent-2);
-  stroke-width: 4.5;
+  stroke: var(--accent-2) !important;
+  stroke-width: 6;
   filter: brightness(1.18);
 }
 
 .zone-shape.target {
-  stroke: var(--danger);
-  stroke-width: 3.5;
-  stroke-dasharray: 7 4;
+  stroke: var(--danger) !important;
+  stroke-width: 5;
+  stroke-dasharray: 8 4;
 }
 
 .zone-label {
@@ -122,7 +148,7 @@ body {
   pointer-events: none;
   text-anchor: middle;
   paint-order: stroke;
-  stroke: rgba(0, 0, 0, 0.75);
+  stroke: rgba(0, 0, 0, 0.8);
   stroke-width: 3px;
 }
 
@@ -136,10 +162,31 @@ body {
 }
 
 .route-line {
-  stroke: rgba(255, 255, 255, 0.25);
+  stroke: rgba(255, 255, 255, 0.22);
   stroke-width: 2;
   stroke-dasharray: 5 5;
   pointer-events: none;
+}
+
+.attack-arrow {
+  stroke: #ffd400;
+  stroke-width: 5;
+  stroke-linecap: round;
+  fill: none;
+  stroke-dasharray: 18 10;
+  animation: attackDash 0.85s linear forwards, attackFade 1.2s ease-out forwards;
+  pointer-events: none;
+}
+
+@keyframes attackDash {
+  from { stroke-dashoffset: 60; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes attackFade {
+  0% { opacity: 1; }
+  75% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 .players-strip {
@@ -159,6 +206,10 @@ body {
 .player-chip.active {
   border-color: var(--accent-2);
   background: var(--panel-2);
+}
+
+.player-chip.eliminated {
+  opacity: 0.55;
 }
 
 .side-panel {
@@ -260,7 +311,7 @@ body {
 }
 
 .hidden {
-  display: none;
+  display: none !important;
 }
 
 .modal {
@@ -336,4 +387,22 @@ select, input[type="text"] {
   padding: 12px;
   border-radius: 8px;
   font-weight: 600;
+}
+
+.range-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 18px;
+}
+
+.range-row input[type="range"] {
+  flex: 1;
+}
+
+.range-value {
+  min-width: 44px;
+  text-align: right;
+  font-weight: 800;
+  font-size: 1.05rem;
 }

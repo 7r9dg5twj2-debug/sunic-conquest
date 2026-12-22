@@ -1,27 +1,40 @@
 (() => {
-  const STORAGE_KEY = "zone_conquest_save_v1";
+  const STORAGE_KEY = "zone_conquest_save_v3";
   const PLAYER_COLORS = ["#00a8ff", "#ff4d6d", "#2ecc71", "#ff9f1c"];
   const CARD_TYPES = ["Ring", "Speed", "Roboter"];
   const TRADE_BONUSES = [4, 6, 8, 10, 12, 15, 20, 25, 30];
 
+  const PHASE_LABELS = {
+    setup: "Setup",
+    reinforce: "Verstärken",
+    attack: "Angriff",
+    fortify: "Verschieben",
+    done_fortify: "Bereit zum Beenden",
+    ai_turn: "KI-Zug",
+    gameover: "Spielende"
+  };
+
   const state = {
     players: [],
     currentPlayerIdx: 0,
-    phase: "setup", // setup | reinforce | attack | fortify | ai_turn | gameover
+    phase: "setup",
     winMode: "mission",
+    winPercent: 60,
     reinforcementsLeft: 0,
     conqueredThisTurn: false,
     tradeCount: 0,
     deck: [],
-    territories: {}, // id -> { owner, troops }
+    territories: {},
     selectedId: null,
-    pendingAttack: null, // { from, to, atkDice }
+    pendingAttack: null,
+    pendingFortify: null,
     aiQueue: [],
     aiAutoTimer: null,
     aiSkipToHuman: false,
     log: []
   };
 
+  const conqueringZones = new Set();
   const $ = (id) => document.getElementById(id);
 
   function saveGame() {
@@ -36,7 +49,11 @@
     try {
       const parsed = JSON.parse(raw);
       if (!parsed.players || !parsed.players.length) return false;
-      Object.assign(state, parsed, { aiAutoTimer: null, aiSkipToHuman: false });
+      Object.assign(state, parsed, {
+        aiAutoTimer: null,
+        aiSkipToHuman: false,
+        pendingFortify: null
+      });
       return true;
     } catch {
       return false;
@@ -63,30 +80,57 @@
     return deck;
   }
 
-  // Balancierte Geheimmissionen (keine unfairen Spieler-Eliminationen)
   function generateBalancedMissions(playerCount) {
-    const contKeys = Object.keys(CONTINENTS);
     const pool = [
-      { text: "Halte 2 Zonen-Blöcke komplett.", check: (pIdx) => countOwnedContinents(pIdx) >= 2 },
-      { text: "Erobere mindestens 10 Zonen insgesamt.", check: (pIdx) => countOwnedTerritories(pIdx) >= 10 },
-      { text: "Halte 8 Zonen mit jeweils mindestens 2 Einheiten.", check: (pIdx) => TERRITORIES.filter(t => state.territories[t.id].owner === pIdx && state.territories[t.id].troops >= 2).length >= 8 },
-      { text: "Halte Green Hill Block und Ice Cap Block komplett.", check: (pIdx) => ownsContinent(pIdx, "greenhill") && ownsContinent(pIdx, "icecap") },
-      { text: "Halte Chemical Block und Sky Sanctuary komplett.", check: (pIdx) => ownsContinent(pIdx, "chemical") && ownsContinent(pIdx, "sky") }
+      { text: "Halte 2 Kontinente komplett." },
+      { text: "Erobere mindestens 10 Zonen insgesamt." },
+      { text: "Halte 8 Zonen mit jeweils mindestens 2 Einheiten." },
+      { text: "Halte Green Hill Block und Ice Cap Block komplett." },
+      { text: "Halte Chemical Block und Sky Sanctuary komplett." }
     ];
     const shuffled = [...pool].sort(() => Math.random() - 0.5);
     return Array.from({ length: playerCount }, (_, i) => shuffled[i % shuffled.length]);
   }
 
   function countOwnedTerritories(pIdx) {
-    return TERRITORIES.filter(t => state.territories[t.id].owner === pIdx).length;
+    return TERRITORIES.filter(t => state.territories[t.id]?.owner === pIdx).length;
+  }
+
+  function isPlayerEliminated(pIdx) {
+    return countOwnedTerritories(pIdx) === 0;
   }
 
   function ownsContinent(pIdx, cKey) {
-    return TERRITORIES.filter(t => t.continent === cKey).every(t => state.territories[t.id].owner === pIdx);
+    return TERRITORIES.filter(t => t.continent === cKey).every(t => state.territories[t.id]?.owner === pIdx);
   }
 
   function countOwnedContinents(pIdx) {
     return Object.keys(CONTINENTS).filter(c => ownsContinent(pIdx, c)).length;
+  }
+
+  function hasOwnedPath(startId, targetId, ownerIdx) {
+    if (startId === targetId) return false;
+    const visited = new Set([startId]);
+    const queue = [startId];
+
+    while (queue.length) {
+      const curId = queue.shift();
+      const curObj = TERRITORIES.find(t => t.id === curId);
+      if (!curObj) continue;
+
+      for (const nId of curObj.neighbors) {
+        if (visited.has(nId)) continue;
+        if (state.territories[nId]?.owner !== ownerIdx) continue;
+        if (nId === targetId) return true;
+        visited.add(nId);
+        queue.push(nId);
+      }
+    }
+    return false;
+  }
+
+  function toggleWinPercentField() {
+    $("winPercentField").classList.toggle("hidden", $("winMode").value !== "percent");
   }
 
   function renderSetupRows() {
@@ -96,19 +140,25 @@
     for (let i = 0; i < count; i++) {
       const row = document.createElement("div");
       row.className = "player-row";
+      const isAiDefault = i > 0;
       row.innerHTML = `
         <input type="text" id="pName_${i}" value="Spieler ${i + 1}" />
         <select id="pType_${i}">
-          <option value="human" ${i === 0 ? "selected" : ""}>Mensch</option>
-          <option value="ai" ${i > 0 ? "selected" : ""}>KI</option>
+          <option value="human" ${!isAiDefault ? "selected" : ""}>Mensch</option>
+          <option value="ai" ${isAiDefault ? "selected" : ""}>KI</option>
         </select>
-        <select id="pDiff_${i}">
+        <select id="pDiff_${i}" class="${isAiDefault ? "" : "hidden"}">
           <option value="easy">Leicht</option>
           <option value="medium" selected>Mittel</option>
           <option value="hard">Schwer</option>
         </select>
       `;
       wrap.appendChild(row);
+      const typeSel = $(`pType_${i}`);
+      const diffSel = $(`pDiff_${i}`);
+      typeSel.addEventListener("change", () => {
+        diffSel.classList.toggle("hidden", typeSel.value !== "ai");
+      });
     }
   }
 
@@ -116,6 +166,7 @@
     stopAiAuto();
     const count = Number($("playerCount").value);
     state.winMode = $("winMode").value;
+    state.winPercent = Number($("winPercent").value);
     const missions = generateBalancedMissions(count);
 
     state.players = Array.from({ length: count }, (_, i) => ({
@@ -134,8 +185,10 @@
     state.log = [];
     state.selectedId = null;
     state.pendingAttack = null;
+    state.pendingFortify = null;
     state.aiQueue = [];
     state.aiSkipToHuman = false;
+    conqueringZones.clear();
 
     const shuffledTerr = [...TERRITORIES].sort(() => Math.random() - 0.5);
     shuffledTerr.forEach((t, idx) => {
@@ -144,8 +197,14 @@
 
     state.currentPlayerIdx = 0;
     $("setupModal").classList.remove("open");
-    addLog("Partie gestartet.");
+    addLog(`Partie gestartet (Ziel: ${formatWinGoal()}).`);
     beginTurn();
+  }
+
+  function formatWinGoal() {
+    if (state.winMode === "percent") return `${state.winPercent} % der Zonen`;
+    if (state.winMode === "continents") return "2 Kontinente komplett";
+    return "Geheimmission";
   }
 
   function getMissionCheck(player) {
@@ -161,10 +220,13 @@
   function checkVictory() {
     const p = state.players[state.currentPlayerIdx];
     const owned = countOwnedTerritories(p.id);
+    const activePlayers = state.players.filter((_, idx) => !isPlayerEliminated(idx));
     let won = false;
-    if (state.winMode === "percent") won = owned / TERRITORIES.length >= 0.6;
-    if (state.winMode === "continents") won = countOwnedContinents(p.id) >= 2;
-    if (state.winMode === "mission") won = getMissionCheck(p)();
+
+    if (activePlayers.length === 1 && activePlayers[0].id === p.id) won = true;
+    if (state.winMode === "percent") won = won || (owned / TERRITORIES.length) * 100 >= state.winPercent;
+    if (state.winMode === "continents") won = won || countOwnedContinents(p.id) >= 2;
+    if (state.winMode === "mission") won = won || getMissionCheck(p)();
 
     if (won) {
       stopAiAuto();
@@ -172,7 +234,7 @@
       addLog(`Sieg! ${p.name} hat das Spielziel erreicht.`);
       saveGame();
       renderAll();
-      alert(`${p.name} hat gewonnen!`);
+      setTimeout(() => alert(`${p.name} hat gewonnen!`), 150);
       return true;
     }
     return false;
@@ -232,10 +294,20 @@
 
   function beginTurn() {
     stopAiAuto();
+    if (isPlayerEliminated(state.currentPlayerIdx)) {
+      let nextIdx = state.currentPlayerIdx;
+      for (let i = 0; i < state.players.length; i++) {
+        nextIdx = (nextIdx + 1) % state.players.length;
+        if (!isPlayerEliminated(nextIdx)) break;
+      }
+      state.currentPlayerIdx = nextIdx;
+    }
+
     const p = state.players[state.currentPlayerIdx];
     state.conqueredThisTurn = false;
     state.selectedId = null;
     state.pendingAttack = null;
+    state.pendingFortify = null;
     state.reinforcementsLeft = calculateReinforcements(p.id);
     state.phase = "reinforce";
 
@@ -250,9 +322,7 @@
       buildAiQueue(p);
       state.phase = "ai_turn";
       renderAll();
-      if (state.aiSkipToHuman) {
-        runAiUntilHuman();
-      }
+      if (state.aiSkipToHuman) runAiUntilHuman();
     } else {
       state.aiSkipToHuman = false;
       $("handoffText").textContent = `${p.name} ist an der Reihe. Geheimmission bleibt verborgen, bis du sie öffnest.`;
@@ -261,7 +331,6 @@
     }
   }
 
-  // KI-Aktions-Queue (kennt KEINE fremden Missionen)
   function buildAiQueue(player) {
     const queue = [];
     const owned = TERRITORIES.filter(t => state.territories[t.id].owner === player.id);
@@ -292,8 +361,7 @@
         .filter(n => state.territories[n.id].owner !== player.id)
         .filter(n => player.difficulty === "easy" || fromTroops > state.territories[n.id].troops);
       if (enemies.length) {
-        const target = enemies[0];
-        queue.push({ type: "attack", from: t.id, to: target.id });
+        queue.push({ type: "attack", from: t.id, to: enemies[0].id });
         attacks++;
       }
     }
@@ -306,7 +374,26 @@
     return Array.from({ length: n }, () => Math.floor(Math.random() * 6) + 1).sort((a, b) => b - a);
   }
 
+  function animateAttackArrow(fromId, toId) {
+    const svg = $("gameMap");
+    const fromObj = TERRITORIES.find(t => t.id === fromId);
+    const toObj = TERRITORIES.find(t => t.id === toId);
+    if (!fromObj || !toObj) return;
+
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", fromObj.x);
+    line.setAttribute("y1", fromObj.y);
+    line.setAttribute("x2", toObj.x);
+    line.setAttribute("y2", toObj.y);
+    line.setAttribute("class", "attack-arrow");
+    svg.appendChild(line);
+
+    setTimeout(() => line.remove(), 1250);
+  }
+
   function resolveCombat(fromId, toId, atkCount, defCount) {
+    animateAttackArrow(fromId, toId);
+
     const from = state.territories[fromId];
     const to = state.territories[toId];
     const atkDice = rollDice(atkCount);
@@ -319,19 +406,57 @@
     }
 
     const attackerName = state.players[from.owner].name;
+    const defenderIdx = to.owner;
+    const defenderName = state.players[defenderIdx].name;
     const targetObj = TERRITORIES.find(t => t.id === toId);
-    addLog(`Kampf: ${attackerName} (${atkDice.join(",")}) vs. ${targetObj.name} (${defDice.join(",")}).`);
+    addLog(`Kampf: ${attackerName} (${atkDice.join(",")}) vs. ${defenderName} auf ${targetObj.name} (${defDice.join(",")}).`);
 
     if (to.troops <= 0) {
-      const prevOwner = to.owner;
       to.owner = from.owner;
-      const move = Math.max(1, atkCount);
+      const move = Math.max(1, Math.min(atkCount, from.troops - 1));
       to.troops = move;
       from.troops -= move;
       state.conqueredThisTurn = true;
-      addLog(`${attackerName} erobert ${targetObj.name} von ${state.players[prevOwner].name}!`);
+      conqueringZones.add(toId);
+      setTimeout(() => {
+        conqueringZones.delete(toId);
+        renderMap();
+      }, 2050);
+      addLog(`${attackerName} erobert ${targetObj.name} von ${defenderName}!`);
+      if (isPlayerEliminated(defenderIdx)) {
+        addLog(`${defenderName} ist ausgeschieden.`);
+      }
       checkVictory();
     }
+  }
+
+  function triggerAttack(fromId, toId, isAiAttacker) {
+    const from = state.territories[fromId];
+    const to = state.territories[toId];
+    if (!from || !to || from.owner === to.owner || from.troops < 2) return false;
+
+    const atkDice = Math.min(3, from.troops - 1);
+    const defOwner = state.players[to.owner];
+
+    if (to.troops === 1) {
+      resolveCombat(fromId, toId, atkDice, 1);
+      saveGame();
+      renderAll();
+      return false;
+    }
+
+    if (defOwner.type === "human") {
+      state.pendingAttack = { from: fromId, to: toId, atkDice, isAiAttacker };
+      stopAiAuto();
+      openDefendModal();
+      renderAll();
+      return true;
+    }
+
+    resolveCombat(fromId, toId, atkDice, 2);
+    saveGame();
+    renderAll();
+    return false;
   }
 
   function executeAiStep() {
@@ -349,24 +474,11 @@
       $("aiStatus").textContent = `${p.name} verstärkt ${t.name}.`;
       addLog(`${p.name} verstärkt ${t.name} (+1).`);
     } else if (action.type === "attack") {
-      const from = state.territories[action.from];
-      const to = state.territories[action.to];
-      if (from && to && from.owner === p.id && to.owner !== p.id && from.troops >= 2) {
-        const atkDice = Math.min(3, from.troops - 1);
-        const defOwner = state.players[to.owner];
-        if (defOwner.type === "human") {
-          state.pendingAttack = { from: action.from, to: action.to, atkDice, isAiAttacker: true };
-          stopAiAuto();
-          openDefendModal();
-          renderAll();
-          return true; // Pause für menschliche Verteidigung
-        }
-        const defDice = Math.min(2, to.troops);
-        resolveCombat(action.from, action.to, atkDice, defDice);
-        const fName = TERRITORIES.find(x => x.id === action.from).name;
-        const tName = TERRITORIES.find(x => x.id === action.to).name;
-        $("aiStatus").textContent = `${p.name} greift ${tName} von ${fName} an.`;
-      }
+      const fName = TERRITORIES.find(x => x.id === action.from)?.name || "";
+      const tName = TERRITORIES.find(x => x.id === action.to)?.name || "";
+      $("aiStatus").textContent = `${p.name} greift ${tName} von ${fName} an.`;
+      const pausedForHuman = triggerAttack(action.from, action.to, true);
+      if (pausedForHuman) return true;
     } else if (action.type === "end_turn") {
       advanceTurn();
       return false;
@@ -418,15 +530,21 @@
       p.cards.push(card);
       addLog(`${p.name} zieht eine Sammelkarte (${card.type}).`);
     }
-    state.currentPlayerIdx = (state.currentPlayerIdx + 1) % state.players.length;
+    let nextIdx = state.currentPlayerIdx;
+    for (let i = 0; i < state.players.length; i++) {
+      nextIdx = (nextIdx + 1) % state.players.length;
+      if (!isPlayerEliminated(nextIdx)) break;
+    }
+    state.currentPlayerIdx = nextIdx;
     beginTurn();
   }
 
   function openDefendModal() {
-    const { from, to } = state.pendingAttack;
+    const { to } = state.pendingAttack;
     const toObj = TERRITORIES.find(t => t.id === to);
     const defTroops = state.territories[to].troops;
-    $("defendText").textContent = `${toObj.name} wird angegriffen (${defTroops} Verteidiger). Wähle deine Würfel:`;
+    const defenderName = state.players[state.territories[to].owner].name;
+    $("defendText").textContent = `${toObj.name} (Verteidiger: ${defenderName}, ${defTroops} Einheiten) wird angegriffen. Wähle deine Würfel:`;
     $("btnDefend2").classList.toggle("hidden", defTroops < 2);
     $("defendModal").classList.add("open");
   }
@@ -442,6 +560,48 @@
     if (isAiAttacker && state.aiSkipToHuman) {
       runAiUntilHuman();
     }
+  }
+
+  function openFortifyModal(fromId, toId) {
+    const maxMove = state.territories[fromId].troops - 1;
+    if (maxMove < 1) return;
+
+    const fromName = TERRITORIES.find(t => t.id === fromId).name;
+    const toName = TERRITORIES.find(t => t.id === toId).name;
+
+    state.pendingFortify = { from: fromId, to: toId, maxMove };
+    $("fortifyText").textContent = `Von ${fromName} nach ${toName} (mind. 1 Einheit bleibt zurück):`;
+    $("fortifySlider").min = "1";
+    $("fortifySlider").max = String(maxMove);
+    $("fortifySlider").value = "1";
+    $("fortifyValue").textContent = "1";
+    $("fortifyModal").classList.add("open");
+  }
+
+  function confirmFortify() {
+    if (!state.pendingFortify) return;
+    const { from, to, maxMove } = state.pendingFortify;
+    const count = Math.max(1, Math.min(maxMove, Number($("fortifySlider").value)));
+
+    state.territories[from].troops -= count;
+    state.territories[to].troops += count;
+
+    const p = state.players[state.currentPlayerIdx];
+    const fromName = TERRITORIES.find(t => t.id === from).name;
+    const toName = TERRITORIES.find(t => t.id === to).name;
+    addLog(`${p.name} verschiebt ${count} ${count === 1 ? "Einheit" : "Einheiten"} von ${fromName} nach ${toName}.`);
+
+    state.pendingFortify = null;
+    state.selectedId = null;
+    state.phase = "done_fortify";
+    $("fortifyModal").classList.remove("open");
+    saveGame();
+    renderAll();
+  }
+
+  function cancelFortify() {
+    state.pendingFortify = null;
+    $("fortifyModal").classList.remove("open");
   }
 
   function onTerritoryClick(id) {
@@ -473,17 +633,8 @@
       } else {
         const fromObj = TERRITORIES.find(x => x.id === state.selectedId);
         if (fromObj.neighbors.includes(id) && tState.owner !== p.id) {
-          const atkDice = Math.min(3, state.territories[state.selectedId].troops - 1);
-          const defOwner = state.players[tState.owner];
-          if (defOwner.type === "human") {
-            state.pendingAttack = { from: state.selectedId, to: id, atkDice, isAiAttacker: false };
-            openDefendModal();
-          } else {
-            resolveCombat(state.selectedId, id, atkDice, Math.min(2, tState.troops));
-            state.selectedId = null;
-            saveGame();
-            renderAll();
-          }
+          const paused = triggerAttack(state.selectedId, id, false);
+          if (!paused) state.selectedId = null;
         } else if (tState.owner === p.id && tState.troops >= 2) {
           state.selectedId = id;
         }
@@ -497,17 +648,10 @@
         if (tState.owner === p.id && tState.troops >= 2) state.selectedId = id;
       } else if (state.selectedId === id) {
         state.selectedId = null;
-      } else {
-        const fromObj = TERRITORIES.find(x => x.id === state.selectedId);
-        if (fromObj.neighbors.includes(id) && tState.owner === p.id) {
-          state.territories[state.selectedId].troops--;
-          tState.troops++;
-          addLog(`${p.name} verschiebt 1 Einheit von ${fromObj.name} nach ${TERRITORIES.find(x => x.id === id).name}.`);
-          state.selectedId = null;
-          state.phase = "done_fortify";
-          saveGame();
-          renderAll();
-        }
+      } else if (tState.owner === p.id && hasOwnedPath(state.selectedId, id, p.id)) {
+        openFortifyModal(state.selectedId, id);
+      } else if (tState.owner === p.id && tState.troops >= 2) {
+        state.selectedId = id;
       }
       renderMap();
     }
@@ -515,15 +659,38 @@
 
   function renderMap() {
     const svg = $("gameMap");
+    const existingArrows = Array.from(svg.querySelectorAll(".attack-arrow"));
     svg.innerHTML = "";
     const p = state.players[state.currentPlayerIdx];
     const selectedObj = state.selectedId ? TERRITORIES.find(t => t.id === state.selectedId) : null;
 
-    // Verbindungslinien
+    Object.values(CONTINENTS).forEach(c => {
+      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("x", c.box.x);
+      rect.setAttribute("y", c.box.y);
+      rect.setAttribute("width", c.box.w);
+      rect.setAttribute("height", c.box.h);
+      rect.setAttribute("rx", 24);
+      rect.setAttribute("fill", c.color);
+      rect.setAttribute("stroke", c.color);
+      rect.setAttribute("class", "continent-cluster");
+      svg.appendChild(rect);
+
+      const title = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      title.setAttribute("x", c.box.labelX);
+      title.setAttribute("y", c.box.labelY);
+      title.setAttribute("fill", c.color);
+      title.setAttribute("text-anchor", "middle");
+      title.setAttribute("class", "continent-title");
+      title.textContent = `${c.name} (+${c.bonus})`;
+      svg.appendChild(title);
+    });
+
     TERRITORIES.forEach(t => {
       t.neighbors.forEach(nId => {
         if (t.id < nId) {
           const n = TERRITORIES.find(x => x.id === nId);
+          if (!n) return;
           const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
           line.setAttribute("x1", t.x);
           line.setAttribute("y1", t.y);
@@ -535,13 +702,13 @@
       });
     });
 
-    // Zonen
     TERRITORIES.forEach(t => {
       const tState = state.territories[t.id] || { owner: 0, troops: 1 };
-      const ownerColor = state.players[tState.owner]?.color || CONTINENTS[t.continent].color;
-      const isTarget = selectedObj && selectedObj.neighbors.includes(t.id) && (
-        (state.phase === "attack" && tState.owner !== p?.id) ||
-        (state.phase === "fortify" && tState.owner === p?.id)
+      const ownerColor = state.players[tState.owner]?.color || "#64748b";
+      const contColor = CONTINENTS[t.continent].color;
+      const isTarget = selectedObj && (
+        (state.phase === "attack" && selectedObj.neighbors.includes(t.id) && tState.owner !== p?.id) ||
+        (state.phase === "fortify" && tState.owner === p?.id && hasOwnedPath(selectedObj.id, t.id, p?.id))
       );
 
       const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
@@ -549,7 +716,8 @@
       circle.setAttribute("cy", t.y);
       circle.setAttribute("r", t.r);
       circle.setAttribute("fill", ownerColor);
-      circle.setAttribute("class", `zone-shape ${state.selectedId === t.id ? "selected" : ""} ${isTarget ? "target" : ""}`);
+      circle.setAttribute("stroke", contColor);
+      circle.setAttribute("class", `zone-shape ${state.selectedId === t.id ? "selected" : ""} ${isTarget ? "target" : ""} ${conqueringZones.has(t.id) ? "conquering" : ""}`);
       circle.addEventListener("click", () => onTerritoryClick(t.id));
       svg.appendChild(circle);
 
@@ -575,16 +743,25 @@
       label.textContent = t.name;
       svg.appendChild(label);
     });
+
+    existingArrows.forEach(arrow => svg.appendChild(arrow));
   }
 
   function renderPlayers() {
     const strip = $("playersStrip");
     strip.innerHTML = "";
     state.players.forEach(p => {
+      const owned = countOwnedTerritories(p.id);
+      const elim = owned === 0;
       const chip = document.createElement("div");
-      chip.className = `player-chip ${p.id === state.currentPlayerIdx ? "active" : ""}`;
+      chip.className = `player-chip ${p.id === state.currentPlayerIdx ? "active" : ""} ${elim ? "eliminated" : ""}`;
       chip.style.borderLeft = `6px solid ${p.color}`;
-      chip.innerHTML = `<strong>${p.name}</strong> (${p.type === "ai" ? `KI · ${p.difficulty}` : "Mensch"})<br><span class="muted">${countOwnedTerritories(p.id)} Zonen · ${p.cards.length} Karten</span>`;
+      const roleLabel = elim
+        ? "ausgeschieden"
+        : p.type === "ai"
+          ? `KI · ${p.difficulty === "easy" ? "Leicht" : p.difficulty === "medium" ? "Mittel" : "Schwer"}`
+          : "Mensch";
+      chip.innerHTML = `<strong>${p.name}</strong> (${roleLabel})<br><span class="muted">${owned} Zonen · ${p.cards.length} Karten</span>`;
       strip.appendChild(chip);
     });
   }
@@ -617,13 +794,13 @@
     const isAi = p.type === "ai" || state.phase === "ai_turn";
     $("aiCard").classList.toggle("hidden", !isAi);
     $("btnMission").disabled = p.type !== "human";
-    $("phaseBadge").textContent = state.phase.toUpperCase();
-    $("turnInfo").textContent = `Am Zug: ${p.name}`;
+    $("phaseBadge").textContent = PHASE_LABELS[state.phase] || state.phase;
+    $("turnInfo").textContent = `Am Zug: ${p.name} · Ziel: ${formatWinGoal()}`;
 
     if (state.phase === "reinforce" && p.type === "human") {
       $("hintBar").textContent = `Verstärken: Tippe auf eigene Zonen (${state.reinforcementsLeft} übrig).`;
     } else if (state.phase === "attack" && p.type === "human") {
-      $("hintBar").textContent = "Angreifen: Wähle eine eigene Zone (≥ 2 Einheiten) und dann ein Nachbarziel.";
+      $("hintBar").textContent = "Angreifen: Wähle eine eigene Zone (mind. 2 Einheiten) und dann ein Nachbarziel.";
       const btnNext = document.createElement("button");
       btnNext.className = "btn secondary";
       btnNext.textContent = "Weiter zum Verschieben";
@@ -631,10 +808,10 @@
       controls.appendChild(btnNext);
     } else if ((state.phase === "fortify" || state.phase === "done_fortify") && p.type === "human") {
       $("hintBar").textContent = state.phase === "fortify"
-        ? "Verschieben: Optional 1 Einheit zu einer eigenen Nachbarzone ziehen."
+        ? "Verschieben: Wähle ein eigenes Startgebiet und ein verbundenes eigenes Zielgebiet (einmal pro Zug)."
         : "Verschiebung erledigt – Zug beenden.";
     } else if (isAi) {
-      $("hintBar").textContent = `KI-Zug (${p.name}): Nutze Schritt weiter, Auto (3 s) oder Bis zu mir.`;
+      $("hintBar").textContent = `KI-Zug (${p.name}): Nutze Schritt weiter, Auto (3 s) oder Bis zum nächsten Mensch.`;
     }
 
     if (p.type === "human" && state.phase !== "gameover") {
@@ -661,10 +838,12 @@
 
   // Events
   $("playerCount").addEventListener("change", renderSetupRows);
+  $("winMode").addEventListener("change", toggleWinPercentField);
   $("btnStartGame").addEventListener("click", startNewGame);
   $("btnNewGame").addEventListener("click", () => {
     stopAiAuto();
     renderSetupRows();
+    toggleWinPercentField();
     $("setupModal").classList.add("open");
   });
   $("btnHandoffOk").addEventListener("click", () => $("handoffModal").classList.remove("open"));
@@ -679,12 +858,18 @@
   $("btnTradeCards").addEventListener("click", () => tradeCards(state.currentPlayerIdx));
   $("btnDefend1").addEventListener("click", () => handleDefendChoice(1));
   $("btnDefend2").addEventListener("click", () => handleDefendChoice(2));
+  $("fortifySlider").addEventListener("input", () => {
+    $("fortifyValue").textContent = $("fortifySlider").value;
+  });
+  $("btnFortifyConfirm").addEventListener("click", confirmFortify);
+  $("btnFortifyCancel").addEventListener("click", cancelFortify);
   $("btnAiStep").addEventListener("click", () => executeAiStep());
   $("btnAiAuto").addEventListener("click", toggleAiAuto);
   $("btnAiSkip").addEventListener("click", runAiUntilHuman);
 
   // Init
   renderSetupRows();
+  toggleWinPercentField();
   if (loadGame()) {
     $("setupModal").classList.remove("open");
     renderAll();
