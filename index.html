@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Zone Conquest – Risiko im Sonic-Stil</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Zone Conquest</h1>
+      <span id="phaseBadge" class="badge">Setup</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="btnMission" class="btn secondary" disabled>Geheimmission</button>
+      <button id="btnNewGame" class="btn secondary">Neues Spiel</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="map-panel">
+      <div class="hint-bar" id="hintBar">Konfiguriere 2–4 Spieler und starte die Partie.</div>
+      <div class="svg-wrapper">
+        <svg id="gameMap" viewBox="0 0 1000 560" role="img" aria-label="Zonen-Karte"></svg>
+      </div>
+      <div class="players-strip" id="playersStrip"></div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="card" id="actionCard">
+        <h2>Zugsteuerung</h2>
+        <div id="turnInfo" class="muted">Kein aktives Spiel</div>
+        <div id="phaseControls" class="controls-stack"></div>
+      </div>
+
+      <div class="card hidden" id="aiCard">
+        <h2>KI-Steuerung</h2>
+        <div class="controls-row">
+          <button id="btnAiStep" class="btn">Schritt weiter</button>
+          <button id="btnAiAuto" class="btn secondary">Auto (3 s)</button>
+          <button id="btnAiSkip" class="btn secondary">Bis zu mir</button>
+        </div>
+        <div id="aiStatus" class="muted">Wartet auf Aktion</div>
+      </div>
+
+      <div class="card">
+        <h2>Sammelkarten (sichtbar)</h2>
+        <div id="cardsPanel" class="cards-list"></div>
+        <button id="btnTradeCards" class="btn small hidden">Set eintauschen</button>
+      </div>
+
+      <div class="card">
+        <h2>Spielprotokoll</h2>
+        <ul id="logList" class="log-list"></ul>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Setup-Modal -->
+  <div id="setupModal" class="modal open">
+    <div class="modal-box">
+      <h2>Neues Spiel starten</h2>
+      <div class="field">
+        <label for="playerCount">Anzahl Spieler (Hot-Seat)</label>
+        <select id="playerCount">
+          <option value="2">2 Spieler</option>
+          <option value="3">3 Spieler</option>
+          <option value="4" selected>4 Spieler</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="winMode">Spielziel</label>
+        <select id="winMode">
+          <option value="percent">60 % der Zonen erobern</option>
+          <option value="continents">2 Zonen-Blöcke komplett halten</option>
+          <option value="mission" selected>Zufällige Geheimmission (balanciert)</option>
+        </select>
+      </div>
+
+      <div id="playerConfigs" class="player-configs"></div>
+
+      <div class="modal-actions">
+        <button id="btnStartGame" class="btn primary">Spiel starten</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Übergabe-Schirm für Hot-Seat -->
+  <div id="handoffModal" class="modal">
+    <div class="modal-box center">
+      <h2>Geräteübergabe</h2>
+      <p id="handoffText"></p>
+      <button id="btnHandoffOk" class="btn primary">Bereit – Zug starten</button>
+    </div>
+  </div>
+
+  <!-- Missions-Modal -->
+  <div id="missionModal" class="modal">
+    <div class="modal-box center">
+      <h2>Deine Geheimmission</h2>
+      <p id="missionText" class="mission-highlight"></p>
+      <button id="btnCloseMission" class="btn primary">Verstanden &amp; verbergen</button>
+    </div>
+  </div>
+
+  <!-- Verteidiger-Würfel-Modal -->
+  <div id="defendModal" class="modal">
+    <div class="modal-box center">
+      <h2>Verteidigung erforderlich</h2>
+      <p id="defendText"></p>
+      <div class="controls-row">
+        <button id="btnDefend1" class="btn">1 Würfel</button>
+        <button id="btnDefend2" class="btn secondary">2 Würfel</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="map.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
